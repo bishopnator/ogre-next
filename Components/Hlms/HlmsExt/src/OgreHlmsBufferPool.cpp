@@ -74,29 +74,26 @@ void HlmsBufferPool::onSetVaoManager()
 //////////////////////////////////////////////////////////////////////////
 void HlmsBufferPool::bindBuffer(CommandBuffer* pCommandBuffer)
 {
-	if (pCommandBuffer != nullptr && mBindOffset != size_t(-1) && mBindBufferIndex < mBuffers.size())
+	// While a buffer is mapped, the binding refers to the currently mapped range. Remember it, so exactly the same range
+	// is bound again when bindBuffer is called after the buffer was unmapped. This happens e.g. for the pass buffer, which
+	// is mapped, filled and unmapped in preparePassHash (the unmap in eBulk mode advances mCurrentIndex to the next buffer),
+	// but it must be re-bound on every Hlms type change within the pass (e.g. HlmsPbs and HlmsTech draws interleaved).
+	const bool isMapped = mStartPtr != nullptr && mCurrentIndex < mBuffers.size();
+	if (isMapped)
 	{
-		bindBuffer(*pCommandBuffer, *mBuffers[mBindBufferIndex], static_cast<uint32_t>(mBindOffset));
-		mShaderBufferCommandOffset = pCommandBuffer->getCommandOffset(pCommandBuffer->getLastCommand());
-	}
-	else if (mCurrentIndex < mBuffers.size())
-	{
-		const auto bindOffset = (mStartPtr - mMappedPtr) * sizeof(uint8_t);
-
-		if (pCommandBuffer == nullptr)
-		{
-			// save values for later binding
-			mBindOffset = mMappedOffset + bindOffset;
-			mBindBufferIndex = mCurrentIndex;
-			return;
-		}
-
-		bindBuffer(*pCommandBuffer, *mBuffers[mCurrentIndex], static_cast<uint32_t>(mMappedOffset + bindOffset));
-		mShaderBufferCommandOffset = pCommandBuffer->getCommandOffset(pCommandBuffer->getLastCommand());
+		mBindOffset = mMappedOffset + (mStartPtr - mMappedPtr) * sizeof(uint8_t);
+		mBindBufferIndex = mCurrentIndex;
 	}
 
-	mBindOffset = size_t(-1);
-	mBindBufferIndex = size_t(-1);
+	// Nothing to bind (no command buffer yet, or no range was mapped since the last frame).
+	if (pCommandBuffer == nullptr || mBindBufferIndex >= mBuffers.size())
+		return;
+
+	bindBuffer(*pCommandBuffer, *mBuffers[mBindBufferIndex], static_cast<uint32_t>(mBindOffset));
+
+	// Only the command binding the currently mapped buffer can be patched later in updateShaderBufferCommand.
+	if (isMapped)
+		mShaderBufferCommandOffset = pCommandBuffer->getCommandOffset(pCommandBuffer->getLastCommand());
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -123,6 +120,8 @@ void HlmsBufferPool::destroyAllBuffers()
 	mMappedOffset = 0;
 	mCurrentIndex = 0;
 	mShaderBufferCommandOffset = cInvalidCommandOffset;
+	mBindOffset = size_t(-1);
+	mBindBufferIndex = size_t(-1);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -347,6 +346,8 @@ void HlmsBufferPool::frameEnded()
 {
 	mCurrentIndex = 0;
 	mMappedOffset = 0;
+	mBindOffset = size_t(-1);
+	mBindBufferIndex = size_t(-1);
 
 	if (mMapMode == MapMode::eSubRange)
 	{
